@@ -1,5 +1,12 @@
 [
   {
+    "title": "The Silent Service: when a Defender for Endpoint agent exits cleanly and tells you nothing",
+    "url": "posts/mde-linux-silent-exit-missing-mdatp-user.html",
+    "date": "2026-12-01",
+    "tag": "Defender for Endpoint",
+    "excerpt": "An MDE Linux agent exited with status 0 and no logs. strace showed the real cause: the mdatp system account was missing."
+  },
+  {
     "title": "Azure Private Endpoint step by step: set it up and prove it works",
     "url": "posts/azure-private-endpoint-storage-account-guide.html",
     "date": "2026-11-26",

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Silent Service: a Defender for Endpoint agent that exits cleanly | Sandip Khadka</title>
+    <meta name="description" content="A Defender for Endpoint Linux agent that exited cleanly with no logs, and how strace revealed a missing mdatp system account as the root cause.">
+    <link rel="icon" href="../favicon.ico" sizes="any">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css?family=Poppins:300,400,600|Lato:300,400,700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="../style.css">
+    <!-- SEO -->
+    <meta name="author" content="Sandip Khadka">
+    <meta name="robots" content="index, follow, max-image-preview:large">
+    <link rel="canonical" href="https://blog.khadkasandip.com.np/posts/mde-linux-silent-exit-missing-mdatp-user.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="Sandip Khadka Blog">
+    <meta property="og:title" content="The Silent Service: when a Defender for Endpoint agent exits cleanly and tells you nothing">
+    <meta property="og:description" content="A Defender for Endpoint Linux agent that exited cleanly with no logs, and how strace revealed a missing mdatp system account as the root cause.">
+    <meta property="og:url" content="https://blog.khadkasandip.com.np/posts/mde-linux-silent-exit-missing-mdatp-user.html">
+    <meta property="og:image" content="https://blog.khadkasandip.com.np/images/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="article:published_time" content="2026-12-01">
+    <meta property="article:author" content="Sandip Khadka">
+    <meta property="article:section" content="Defender for Endpoint">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="The Silent Service: when a Defender for Endpoint agent exits cleanly and tells you nothing">
+    <meta name="twitter:description" content="A Defender for Endpoint Linux agent that exited cleanly with no logs, and how strace revealed a missing mdatp system account as the root cause.">
+    <meta name="twitter:image" content="https://blog.khadkasandip.com.np/images/og-image.png">
+    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "The Silent Service: when a Defender for Endpoint agent exits cleanly and tells you nothing", "description": "A Defender for Endpoint Linux agent that exited cleanly with no logs, and how strace revealed a missing mdatp system account as the root cause.", "datePublished": "2026-12-01", "dateModified": "2026-12-01", "author": {"@type": "Person", "name": "Sandip Khadka", "url": "https://khadkasandip.com.np"}, "image": "https://blog.khadkasandip.com.np/images/og-image.png", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://blog.khadkasandip.com.np/posts/mde-linux-silent-exit-missing-mdatp-user.html"}, "publisher": {"@type": "Person", "name": "Sandip Khadka"}}</script>
+    <!-- /SEO -->
+</head>
+<body>
+    <header class="site-header">
+        <div class="bar">
+            <a class="brand" href="../index.html" aria-label="Blog home"><img src="../images/llogo.png" alt="Sandip Khadka"></a>
+            <nav class="site-nav" aria-label="Main">
+                <a class="active" href="../index.html">Blog</a>
+                <a href="https://khadkasandip.com.np" target="_blank" rel="noopener noreferrer">Portfolio</a>
+                <a class="cta" href="https://khadkasandip.com.np/#contact" target="_blank" rel="noopener noreferrer">Contact</a>
+            </nav>
+        </div>
+    </header>
+
+    <section class="post-hero">
+        <div class="inner">
+            <a class="back" href="../index.html">&larr; All posts</a>
+            <div class="meta"><span class="tag">Defender for Endpoint</span><span>01/12/2026</span><span>5 min read</span></div>
+            <h1>The Silent Service: when a Defender for Endpoint agent exits cleanly and tells you nothing</h1>
+        </div>
+    </section>
+
+    <article class="article">
+        <p>A few weeks ago I hit one of those bugs that makes you question everything you know about debugging Linux services. A Microsoft Defender for Endpoint (MDE) agent refused to start, gave almost nothing to go on, and turned out to have a surprisingly simple root cause hiding behind a very unhelpful symptom.</p>
+
+        <h2>The setup</h2>
+        <p>One of our Azure VMs (I'll call it <code>app-server-vm01</code>) showed its <strong>MDE.Linux</strong> extension as <strong>Provisioning failed</strong> in the Azure portal, while every other extension on the machine was healthy. On the VM itself, <code>mdatp health</code> reported:</p>
+        <pre><code>Cannot determine license status. Ensure the Microsoft Defender for Endpoint service is running.
+Could not connect to the daemon
+    Error connecting to server socket</code></pre>
+        <p>And <code>systemctl status mdatp</code> showed the service dead in the water:</p>
+        <pre><code>Active: failed (Result: start-limit-hit)
+Process: ExecStart=/opt/microsoft/mdatp/sbin/wdavdaemon (code=exited, status=0/SUCCESS)</code></pre>
+
+        <h2>The misleading part</h2>
+        <p><code>start-limit-hit</code> only means systemd gave up retrying after too many failures in a short window. It is a symptom, not a cause.</p>
+        <p>The real puzzle was <code>status=0/SUCCESS</code>. The daemon was not crashing. It started, ran for about 50 milliseconds, and <strong>chose</strong> to exit cleanly, every single time, with no error output anywhere: not in the journal, not in the application's own log files.</p>
+        <p>I worked through the usual suspects and ruled each one out:</p>
+        <ul>
+            <li><strong>Onboarding and licensing.</strong> The onboarding file was present, recent and properly signed.</li>
+            <li><strong>Corrupted package.</strong> <code>apt install --reinstall mdatp</code> produced the same crash loop, identically.</li>
+            <li><strong>Locale, disk space and AppArmor.</strong> All clean.</li>
+        </ul>
+
+        <h2>Getting the real answer</h2>
+        <p>When a process won't tell you why it is exiting, stop asking it nicely and watch what it actually does. I took the exact command systemd uses from the unit file, ran it manually in the foreground, and traced it:</p>
+        <pre><code>strace -f -e trace=open,openat,connect,socket,access,exit_group -o trace.log ./wdavdaemon</code></pre>
+        <p>Near the end of the trace was the answer. The daemon was repeatedly trying to resolve a system account called <code>mdatp</code> across every NSS and userdb path it knew (<code>/etc/userdb/</code>, <code>/run/userdb/</code>, <code>/run/host/userdb/</code> and so on) and getting <code>ENOENT</code> every time. Straight after exhausting the paths, it called <code>exit_group(0)</code> and quit.</p>
+        <p>That is not a crash. It is a daemon that needs a specific low-privilege system user to run as, discovering that the user does not exist, and bailing out quietly instead of erroring loudly.</p>
+        <pre><code>$ getent passwd mdatp
+$ id mdatp
+id: 'mdatp': no such user</code></pre>
+        <p>Confirmed.</p>
+
+        <h2>Why a normal reinstall didn't fix it</h2>
+        <p>This was the part that stuck with me. In this case <code>apt install --reinstall</code> put the package files back on disk but did not bring the <code>mdatp</code> account back. The account is created by the package's maintainer scripts, and on a reinstall that logic evidently did not recreate it here. I have not read the <code>postinst</code> script line by line, so treat the exact mechanism as my observation rather than documented behaviour; what I can say is that the reinstall had no effect and a purge followed by a fresh install did.</p>
+        <p>Somewhere along the way (a manual cleanup, a snapshot restore mid-maintenance, who knows) the <code>mdatp</code> account had been removed from this VM, and a plain reinstall could never have recovered from that.</p>
+
+        <h2>The actual fix</h2>
+        <pre><code># back up the onboarding file first, because purge removes it
+sudo cp /etc/opt/microsoft/mdatp/mdatp_onboard.json /tmp/mdatp_onboard.json.bak
+
+sudo apt-get purge mdatp
+sudo apt-get install mdatp
+
+# restore onboarding if purge wiped it
+sudo cp /tmp/mdatp_onboard.json.bak /etc/opt/microsoft/mdatp/mdatp_onboard.json
+
+getent passwd mdatp   # now resolves correctly
+
+sudo systemctl reset-failed mdatp
+sudo systemctl start mdatp
+mdatp health</code></pre>
+        <p>A full purge forces the complete package lifecycle to run again, including the user-creation step that the reinstall did not perform.</p>
+        <blockquote>Give it 5 to 10 minutes before judging the result. The scan engine takes a while to finish loading and syncing definitions, and <code>engine_load_status</code> can briefly read &ldquo;Engine not loaded&rdquo; during that window even on a healthy install.</blockquote>
+        <p>End state: <code>healthy: true</code>, <code>health_issues: []</code>, engine loaded, definitions current, and EDR telemetry flowing again under the device's organisation ID.</p>
+
+        <h2>The takeaway</h2>
+        <p>If an MDE Linux agent exits with <code>status=0/SUCCESS</code> and produces no log output, do not assume it is licensing or a corrupted install. <strong>Check whether the <code>mdatp</code> system account actually exists first.</strong> <code>strace</code> will show you in about thirty seconds what a dozen log files won't.</p>
+        <p>The wider lesson applies beyond Defender: a clean exit code means the process decided to stop, not that nothing went wrong. When the logs are silent, trace the system calls.</p>
+        <hr>
+        <div class="post-footer">
+            <a class="btn" href="../index.html">&larr; All posts</a>
+            <a class="btn" href="https://khadkasandip.com.np/#contact" target="_blank" rel="noopener noreferrer">Get in touch</a>
+        </div>
+    </article>
+
+    <footer class="site-footer">
+        <img src="../images/llogo.png" alt="Sandip Khadka">
+        <nav aria-label="Footer">
+            <a href="../index.html">Blog</a>
+            <a href="https://khadkasandip.com.np" target="_blank" rel="noopener noreferrer">Portfolio</a>
+            <a href="https://khadkasandip.com.np/#contact" target="_blank" rel="noopener noreferrer">Contact</a>
+        </nav>
+        <small>&copy; 2026 Sandip Khadka. All rights reserved.</small>
+    </footer>
+</body>
+</html>

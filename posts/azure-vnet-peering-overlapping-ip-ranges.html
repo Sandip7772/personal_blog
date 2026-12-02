@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Peering Azure VNets with overlapping IP ranges | Sandip Khadka</title>
+    <meta name="description" content="Azure refuses to peer VNets with overlapping address space. Here is how to re-address one VNet by swapping a VM's NIC, then peer, open the NSG and test.">
+    <link rel="icon" href="../favicon.ico" sizes="any">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css?family=Poppins:300,400,600|Lato:300,400,700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="../style.css">
+    <!-- SEO -->
+    <meta name="author" content="Sandip Khadka">
+    <meta name="robots" content="index, follow, max-image-preview:large">
+    <link rel="canonical" href="https://blog.khadkasandip.com.np/posts/azure-vnet-peering-overlapping-ip-ranges.html">
+    <meta property="og:type" content="article">
+    <meta property="og:site_name" content="Sandip Khadka Blog">
+    <meta property="og:title" content="Peering Azure VNets that share the same IP range">
+    <meta property="og:description" content="Azure refuses to peer VNets with overlapping address space. Here is how to re-address one VNet by swapping a VM's NIC, then peer, open the NSG and test.">
+    <meta property="og:url" content="https://blog.khadkasandip.com.np/posts/azure-vnet-peering-overlapping-ip-ranges.html">
+    <meta property="og:image" content="https://blog.khadkasandip.com.np/images/og-image.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="article:published_time" content="2026-12-02">
+    <meta property="article:author" content="Sandip Khadka">
+    <meta property="article:section" content="Azure Networking">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Peering Azure VNets that share the same IP range">
+    <meta name="twitter:description" content="Azure refuses to peer VNets with overlapping address space. Here is how to re-address one VNet by swapping a VM's NIC, then peer, open the NSG and test.">
+    <meta name="twitter:image" content="https://blog.khadkasandip.com.np/images/og-image.png">
+    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BlogPosting", "headline": "Peering Azure VNets that share the same IP range", "description": "Azure refuses to peer VNets with overlapping address space. Here is how to re-address one VNet by swapping a VM's NIC, then peer, open the NSG and test.", "datePublished": "2026-12-02", "dateModified": "2026-12-02", "author": {"@type": "Person", "name": "Sandip Khadka", "url": "https://khadkasandip.com.np"}, "image": "https://blog.khadkasandip.com.np/images/og-image.png", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://blog.khadkasandip.com.np/posts/azure-vnet-peering-overlapping-ip-ranges.html"}, "publisher": {"@type": "Person", "name": "Sandip Khadka"}}</script>
+    <!-- /SEO -->
+</head>
+<body>
+    <header class="site-header">
+        <div class="bar">
+            <a class="brand" href="../index.html" aria-label="Blog home"><img src="../images/llogo.png" alt="Sandip Khadka"></a>
+            <nav class="site-nav" aria-label="Main">
+                <a class="active" href="../index.html">Blog</a>
+                <a href="https://khadkasandip.com.np" target="_blank" rel="noopener noreferrer">Portfolio</a>
+                <a class="cta" href="https://khadkasandip.com.np/#contact" target="_blank" rel="noopener noreferrer">Contact</a>
+            </nav>
+        </div>
+    </header>
+
+    <section class="post-hero">
+        <div class="inner">
+            <a class="back" href="../index.html">&larr; All posts</a>
+            <div class="meta"><span class="tag">Azure Networking</span><span>02/12/2026</span><span>8 min read</span></div>
+            <h1>Peering Azure VNets that share the same IP range</h1>
+        </div>
+    </section>
+
+    <article class="article">
+        <p>You have an app VM and a database VM in the same subscription and region. You want the app to reach the database over a private IP so the database never has to be exposed to the internet. VNet peering is the obvious answer, until you notice both VMs sit on addresses like <code>10.0.0.4</code>. That is a warning sign.</p>
+        <p>This post explains why Azure blocks peering in that situation, which tempting fixes do not work, and the one that does: give one VNet a new address range and move the VM onto it with a NIC swap. The VM, its disks and its size stay the same. All names and IP ranges below are placeholders.</p>
+
+        <h2>The scenario</h2>
+        <ul>
+            <li><code>vm-app-demo</code> in <code>vnet-app-demo</code></li>
+            <li><code>vm-db-demo</code> in <code>vnet-db-demo</code></li>
+        </ul>
+        <p>Both VNets use <code>10.0.0.0/16</code>.</p>
+
+        <h2>Why overlapping ranges block peering</h2>
+        <p>Azure checks the <strong>address space of the VNet</strong>, not the subnets and not the VM IPs. Two VNets that both use <code>10.0.0.0/16</code> overlap, so Azure refuses to peer them. Routing could not work anyway: a packet for <code>10.0.0.4</code> would not know which network it belongs to.</p>
+        <p>These common ideas do not fix it:</p>
+        <table>
+            <thead>
+                <tr><th>Idea</th><th>Why it doesn't work</th></tr>
+            </thead>
+            <tbody>
+                <tr><td>Add another subnet to one VNet</td><td>The VNet's address space is still <code>10.0.0.0/16</code>.</td></tr>
+                <tr><td>Different public IPs on each VM</td><td>Peering only uses private ranges.</td></tr>
+                <tr><td>Put the VNets in different resource groups</td><td>Resource groups don't affect peering.</td></tr>
+            </tbody>
+        </table>
+        <p>The only fix is for one VNet to have a different, non-overlapping address space. Change whichever side is easier. Here that is the database VNet, because it holds a single VM.</p>
+
+        <h2>Check the ranges first</h2>
+        <pre><code>az login
+az account set --subscription "&lt;subscription-id&gt;"
+
+APP_RG="rg-app-demo"
+DB_RG="rg-db-demo"
+APP_VNET="vnet-app-demo"
+DB_VNET="vnet-db-demo"
+
+az network vnet show -g $APP_RG -n $APP_VNET \
+  --query "{vnet:name, space:addressSpace.addressPrefixes, subnets:subnets[].{n:name,p:addressPrefix}}" -o json
+az network vnet show -g $DB_RG -n $DB_VNET \
+  --query "{vnet:name, space:addressSpace.addressPrefixes, subnets:subnets[].{n:name,p:addressPrefix}}" -o json</code></pre>
+        <p>If both return <code>10.0.0.0/16</code>, continue.</p>
+
+        <h2>The fix: give the DB VNet a new range and move the NIC</h2>
+        <p>A NIC belongs to one VNet, and all of a VM's NICs must sit in the same VNet. So you cannot create a new VNet and move the VM into it. Instead, keep the existing DB VNet, add a second address range and subnet to it, swap the VM onto a new NIC in that subnet, then remove the old range.</p>
+        <p><strong>Before</strong></p>
+        <pre><code>vnet-db-demo
+└─ 10.0.0.0/16
+   └─ snet-default (10.0.0.0/24)
+      └─ NIC (10.0.0.4)  ← DB VM</code></pre>
+        <p><strong>During</strong> (new range added, NIC not yet moved)</p>
+        <pre><code>vnet-db-demo
+├─ 10.0.0.0/16 (old)  └─ snet-default  ← DB VM's NIC still here
+└─ 10.1.0.0/16 (new)  └─ snet-db       ← empty</code></pre>
+        <p><strong>After</strong></p>
+        <pre><code>vnet-db-demo
+└─ 10.1.0.0/16
+   └─ snet-db (10.1.0.0/24)
+      └─ new NIC (10.1.0.4)  ← same DB VM</code></pre>
+
+        <h3>Step 1: Add the new range and subnet</h3>
+        <p><code>--address-prefixes</code> replaces the whole list. List <strong>both</strong> ranges, or Azure will try to remove the old one while the NIC is still in it.</p>
+        <pre><code>DB_VM="vm-db-demo"
+OLD_NIC="vm-db-demo-nic"
+NEW_NIC="vm-db-demo-nic2"
+DB_NSG="vm-db-demo-nsg"
+
+az network vnet update -g $DB_RG -n $DB_VNET \
+  --address-prefixes 10.0.0.0/16 10.1.0.0/16
+
+az network vnet subnet create -g $DB_RG --vnet-name $DB_VNET \
+  -n snet-db --address-prefixes 10.1.0.0/24</code></pre>
+        <p><strong>Expected result:</strong> the DB VNet now has two address ranges and an empty <code>snet-db</code> subnet. Nothing has moved yet, so nothing has broken.</p>
+
+        <h3>Step 2: Deallocate the VM and swap the NIC</h3>
+        <pre><code>az vm deallocate -g $DB_RG -n $DB_VM
+
+az network nic create -g $DB_RG -n $NEW_NIC \
+  --vnet-name $DB_VNET --subnet snet-db \
+  --network-security-group $DB_NSG \
+  --location &lt;region&gt;
+
+az vm nic add -g $DB_RG --vm-name $DB_VM --nics $NEW_NIC
+az vm nic set -g $DB_RG --vm-name $DB_VM --nics $OLD_NIC $NEW_NIC --primary-nic $NEW_NIC
+az vm nic remove -g $DB_RG --vm-name $DB_VM --nics $OLD_NIC
+
+az vm start -g $DB_RG -n $DB_VM</code></pre>
+        <p>Points to check before you run this:</p>
+        <ul>
+            <li><strong>Downtime.</strong> The VM is deallocated for the swap, so plan a maintenance window.</li>
+            <li><strong>VM size.</strong> The VM briefly has two NICs, so its size must support more than one.</li>
+            <li><strong>Public IP.</strong> The new NIC has none. A database should not be public once it is peered. Reach it through the app VM or Azure Bastion.</li>
+            <li><strong>Private IP.</strong> It changes (<code>10.0.0.4</code> to <code>10.1.0.4</code>). Update anything that points at the old address, such as connection strings, firewall rules and monitoring.</li>
+            <li><strong>Primary NIC.</strong> If <code>az vm nic set</code> errors, do the same swap in the portal under <strong>VM &gt; Networking &gt; Attach/Detach network interface</strong>.</li>
+            <li><strong>Order.</strong> Stop at the first error. Do not delete anything old until the VM is running on the new NIC.</li>
+        </ul>
+        <p><strong>Expected result:</strong> the VM starts with <code>10.1.0.4</code> as its private IP, in <code>snet-db</code>.</p>
+
+        <h3>Step 3: Remove the old subnet and range</h3>
+        <pre><code>az network nic delete -g $DB_RG -n $OLD_NIC
+az network vnet subnet delete -g $DB_RG --vnet-name $DB_VNET -n snet-default
+az network vnet update -g $DB_RG -n $DB_VNET --address-prefixes 10.1.0.0/16</code></pre>
+        <p>If the old NIC had a public IP, deleting the NIC does not delete the public IP resource. Check for an orphaned one and remove it so you are not paying for it.</p>
+        <p>Confirm the ranges are now distinct:</p>
+        <pre><code>az network vnet show -g $APP_RG -n $APP_VNET --query addressSpace.addressPrefixes -o tsv
+az network vnet show -g $DB_RG  -n $DB_VNET  --query addressSpace.addressPrefixes -o tsv</code></pre>
+        <p><strong>Expected result:</strong> <code>10.0.0.0/16</code> for the app and <code>10.1.0.0/16</code> for the database.</p>
+
+        <h2>Create the peering (both directions)</h2>
+        <p>Peering is two one-way links, and each VNet needs its own.</p>
+        <pre><code>APP_VNET_ID=$(az network vnet show -g $APP_RG -n $APP_VNET --query id -o tsv)
+DB_VNET_ID=$(az network vnet show -g $DB_RG -n $DB_VNET --query id -o tsv)
+
+az network vnet peering create \
+  --name peer-app-to-db --resource-group $APP_RG --vnet-name $APP_VNET \
+  --remote-vnet $DB_VNET_ID \
+  --allow-vnet-access true --allow-forwarded-traffic false
+
+az network vnet peering create \
+  --name peer-db-to-app --resource-group $DB_RG --vnet-name $DB_VNET \
+  --remote-vnet $APP_VNET_ID \
+  --allow-vnet-access true --allow-forwarded-traffic false</code></pre>
+        <p>Verify:</p>
+        <pre><code>az network vnet peering list -g $APP_RG --vnet-name $APP_VNET \
+  --query "[].{Name:name, State:peeringState, Sync:peeringSyncLevel}" -o table
+az network vnet peering list -g $DB_RG --vnet-name $DB_VNET \
+  --query "[].{Name:name, State:peeringState, Sync:peeringSyncLevel}" -o table</code></pre>
+        <p><strong>Expected result:</strong> both sides show <code>Connected</code> and <code>FullyInSync</code>. If one side shows <code>Initiated</code>, the other direction is missing or failed.</p>
+
+        <h2>Allow the traffic in the NSG</h2>
+        <p>Peering opens the network path, but NSGs still decide what gets through. This example assumes PostgreSQL on port 5432:</p>
+        <pre><code>az network nsg rule create \
+  -g $DB_RG --nsg-name $DB_NSG \
+  --name Allow-App-To-DB \
+  --priority 200 --direction Inbound --access Allow --protocol Tcp \
+  --source-address-prefixes 10.0.0.0/24 \
+  --destination-port-ranges 5432</code></pre>
+        <p>Narrow the source to the app VM's private IP if you want it stricter. That is the better default for a database.</p>
+
+        <h2>Test connectivity</h2>
+        <p>From the app VM:</p>
+        <pre><code>nc -zv -w 3 10.1.0.4 5432</code></pre>
+        <p>Or, with plain bash:</p>
+        <pre><code>timeout 3 bash -c "&lt;/dev/tcp/10.1.0.4/5432" &amp;&amp; echo "open" || echo "closed or filtered"</code></pre>
+        <p><strong>Expected result:</strong> the connection is reported as open. If it is closed or filtered, check the NSG rule first, then confirm the database service is listening on the new address.</p>
+
+        <h2>Takeaway</h2>
+        <p>Azure peers address spaces, so overlap at the VNet level is a hard stop, whatever you do with subnets, public IPs or resource groups. The clean fix is to re-address the smaller side: add a second range, swap the VM's NIC, then remove the old range. After that, peering is two commands, and the NSG decides who can actually talk to whom.</p>
+        <p>Do it in this order, stop at the first error, and keep the old NIC until the VM is confirmed running on the new one.</p>
+        <hr>
+        <div class="post-footer">
+            <a class="btn" href="../index.html">&larr; All posts</a>
+            <a class="btn" href="https://khadkasandip.com.np/#contact" target="_blank" rel="noopener noreferrer">Get in touch</a>
+        </div>
+    </article>
+
+    <footer class="site-footer">
+        <img src="../images/llogo.png" alt="Sandip Khadka">
+        <nav aria-label="Footer">
+            <a href="../index.html">Blog</a>
+            <a href="https://khadkasandip.com.np" target="_blank" rel="noopener noreferrer">Portfolio</a>
+            <a href="https://khadkasandip.com.np/#contact" target="_blank" rel="noopener noreferrer">Contact</a>
+        </nav>
+        <small>&copy; 2026 Sandip Khadka. All rights reserved.</small>
+    </footer>
+</body>
+</html>

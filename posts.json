@@ -1,5 +1,12 @@
 [
   {
+    "title": "Peering Azure VNets that share the same IP range",
+    "url": "posts/azure-vnet-peering-overlapping-ip-ranges.html",
+    "date": "2026-12-02",
+    "tag": "Azure Networking",
+    "excerpt": "Azure won't peer VNets with overlapping address space. Re-address one side by swapping a VM's NIC, then peer, open the NSG and test."
+  },
+  {
     "title": "The Silent Service: when a Defender for Endpoint agent exits cleanly and tells you nothing",
     "url": "posts/mde-linux-silent-exit-missing-mdatp-user.html",
     "date": "2026-12-01",
